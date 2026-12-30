@@ -54,17 +54,27 @@ class Map:
         return Target(self.points[np.linalg.norm(self.points - place, axis=1) < KEEP])
 
 
+def first_move(first, second):
+    """How far the car moves during one scan at the start. The recording often begins while it is already driving."""
+    move = np.eye(4)
+    for _ in range(4):    # straighter scans give a better move, and the other way round
+        move = match(thin(unbend(second, move), COARSE), Target(thin(unbend(first, move), FINE)), move)
+    return move
+
+
 def follow(files, use_map, on_scan=None):
     """N x 4 x 4, where the laser was in each scan."""
     poses, frames = [np.eye(4)], [int(files[0].stem)]
     first = clean(read_scan(files[0]))
+    move = first_move(first, clean(read_scan(files[1])))    # during one scan
+    first = unbend(first, move)
     world = Map(first)
     target = world.around(np.zeros(3))
-    move = np.eye(4)    # during one scan
     for f in files[1:]:
         full = unbend(clean(read_scan(f)), move)
         now = int(f.stem)
-        T = match(thin(full, COARSE), target, speed_guess(poses, frames, now))
+        guess = speed_guess(poses, frames, now) if len(poses) > 1 else move
+        T = match(thin(full, COARSE), target, guess)
         if now - frames[-1] == 1:
             move = np.linalg.inv(poses[-1]) @ T
         poses.append(T)
