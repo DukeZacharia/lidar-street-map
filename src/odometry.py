@@ -8,15 +8,17 @@ import time
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from cloud import lift, thin, unbend
+from cloud import cubes, lift, normals, thin, unbend
 from icp import Target, match
 from load import read_scan, scans, true_path
 
 FINE, COARSE = 0.4, 1.0    # metres, cube size for the map and for the scan we match
 NEAR, FAR = 3.0, 70.0      # metres, closer is our own car, further has too few points
 KEEP = 80.0                # metres of map around the car we match against
+WIDE = 5.0                 # metres, a normal made from points further away than this is never remembered
 
 
 def clean(points):
@@ -40,18 +42,45 @@ def speed_guess(poses, frames, now):
 
 
 class Map:
-    """All scans so far, one point per cube."""
+    """All scans so far, one point per cube. Remembers the normals, and only works out those that can have changed."""
     def __init__(self, points):
-        self.points = np.empty((0, 3))
+        self.points, self.normals = np.empty((0, 3)), np.empty((0, 3))
+        self.bent, self.reach = np.empty(0), np.empty(0)    # reach: distance to the furthest point used for the normal
+        self.taken = np.empty(0, np.int64)                  # the cubes that have a point, sorted
+        self.new = np.empty((0, 3))                         # points added since the last look
         self.add(points)
 
     def add(self, points):
-        every = np.concatenate([self.points, points])    # old points come first, so they stay
-        _, first = np.unique(np.floor(every / FINE).astype(np.int64), axis=0, return_index=True)
-        self.points = every[np.sort(first)]
+        cube, first = np.unique(cubes(points, FINE), return_index=True)
+        at = np.searchsorted(self.taken, cube)
+        free = np.ones(len(cube), bool)
+        inside = at < len(self.taken)
+        free[inside] = self.taken[at[inside]] != cube[inside]    # old points stay
+        self.taken = np.insert(self.taken, at[free], cube[free])
+        points = points[np.sort(first[free])]
+        n = len(points)
+        self.points = np.concatenate([self.points, points])
+        self.normals = np.concatenate([self.normals, np.zeros((n, 3))])
+        self.bent = np.r_[self.bent, np.ones(n)]
+        self.reach = np.r_[self.reach, np.full(n, np.inf)]    # not known yet
+        self.new = np.concatenate([self.new, points])
 
     def around(self, place):
-        return Target(self.points[np.linalg.norm(self.points - place, axis=1) < KEEP])
+        away = np.linalg.norm(self.points - place, axis=1)
+        here = np.flatnonzero(away < KEEP)
+        points = self.points[here]
+        tree = cKDTree(points)
+        # a normal changes only if a new point is closer than the furthest one it was made from
+        old = np.isinf(self.reach[here])
+        if len(self.new):
+            old |= cKDTree(self.new).query(points, distance_upper_bound=WIDE)[0] < self.reach[here]
+        i = here[old]
+        self.normals[i], self.bent[i], self.reach[i] = normals(points, tree, which=old)
+        # at the edge, some neighbours were left out: look again next time
+        self.reach[i[(away[i] + self.reach[i] > KEEP) | (self.reach[i] > WIDE)]] = np.inf
+        # new points there can also change normals we did not look at now, so keep them for later
+        self.new = self.new[np.linalg.norm(self.new - place, axis=1) > KEEP - WIDE]
+        return Target(points, tree, self.normals[here], self.bent[here])
 
 
 def first_move(first, second):

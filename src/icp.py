@@ -31,10 +31,12 @@ def step(p, q, n):
 
 
 class Target:
-    """The cloud we match against."""
-    def __init__(self, points):
-        self.points, self.tree = points, cKDTree(points)
-        self.normals, bent = normals(points, self.tree)
+    """The cloud we match against. The tree and the normals can be given if they are known already."""
+    def __init__(self, points, tree=None, facing=None, bent=None):
+        self.points, self.tree = points, tree or cKDTree(points)
+        if facing is None:
+            facing, bent, _ = normals(points, self.tree)
+        self.normals = facing
         self.flat = bent < 0.02    # corners and bushes have no clear direction
 
 
