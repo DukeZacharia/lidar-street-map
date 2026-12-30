@@ -84,6 +84,35 @@ py::array_t<double> step(Points p, Points q, Points n) {
 }
 
 
+// The main axes of a symmetric 3 x 3 table (Jacobi). Afterwards C holds their sizes on its diagonal, V the axes as columns.
+void main_axes(double C[3][3], double V[3][3]) {
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) V[i][j] = (i == j);
+    for (int round = 0; round < 30; round++) {
+        double off = std::abs(C[0][1]) + std::abs(C[0][2]) + std::abs(C[1][2]);
+        if (off <= 1e-15 * (std::abs(C[0][0]) + std::abs(C[1][1]) + std::abs(C[2][2]))) return;
+        for (int p = 0; p < 2; p++)
+            for (int q = p + 1; q < 3; q++) {
+                if (C[p][q] == 0) continue;
+                // the turn in the plane of p and q that makes C[p][q] zero
+                double h = (C[q][q] - C[p][p]) / (2 * C[p][q]);
+                double t = (h >= 0 ? 1 : -1) / (std::abs(h) + std::sqrt(h * h + 1));
+                double c = 1 / std::sqrt(t * t + 1), s = t * c;
+                for (int k = 0; k < 3; k++) {
+                    double a = C[k][p], b = C[k][q];
+                    C[k][p] = c * a - s * b, C[k][q] = s * a + c * b;
+                }
+                for (int k = 0; k < 3; k++) {
+                    double a = C[p][k], b = C[q][k];
+                    C[p][k] = c * a - s * b, C[q][k] = s * a + c * b;
+                    a = V[k][p], b = V[k][q];
+                    V[k][p] = c * a - s * b, V[k][q] = s * a + c * b;
+                }
+            }
+    }
+}
+
+
 // The map points, sorted into boxes. To find the nearest one we only look in the boxes close by.
 class Grid {
     struct Box { int64_t key; int first, count; };    // its points are first ... first + count - 1
@@ -140,8 +169,11 @@ public:
 
     size_t points() const { return number.size(); }
 
-    // The number of the nearest point closer than reach, or -1.
-    int nearest(const double *p, double reach) const {
+    // Go through the points around p, our own box first, then the ones around it, then the next ring ...
+    // take(squared distance, number, place in xyz) is called for every point closer than the square root of `best`.
+    // It may lower best, and then we can stop earlier.
+    template <class Take>
+    void search(const double *p, const double &best, Take take) const {
         int64_t c[3];
         double in[3];    // where p is inside its own box
         for (int k = 0; k < 3; k++) {
@@ -149,9 +181,6 @@ public:
             c[k] = int64_t(f);
             in[k] = p[k] - f * size;
         }
-        double best = reach * reach;    // squared, so we need no square root
-        int found = -1;
-        // our own box first, then the ones around it, then the next ring ...
         for (int ring = 0; ring == 0 || (ring - 1) * size < std::sqrt(best); ring++) {
             for (int x = -ring; x <= ring; x++)
                 for (int y = -ring; y <= ring; y++) {
@@ -170,12 +199,68 @@ public:
                             const double *q = &xyz[size_t(i) * 3];
                             double dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
                             double far = dx * dx + dy * dy + dz * dz;
-                            if (far < best) { best = far; found = number[i]; }
+                            if (far < best) take(far, number[i], q);
                         }
                     }
                 }
         }
+    }
+
+    // The number of the nearest point closer than reach, or -1.
+    int nearest(const double *p, double reach) const {
+        double best = reach * reach;    // squared, so we need no square root
+        int found = -1;
+        search(p, best, [&](double far, int i, const double *) { best = far; found = i; });
         return found;
+    }
+
+    // For every point: is there one here that is closer than its own reach?
+    py::array_t<bool> any_closer(Points points, py::array_t<double, py::array::c_style | py::array::forcecast> reach) const {
+        const py::ssize_t count = points.shape(0);
+        check_shape(points, count);
+        if (reach.ndim() != 1 || reach.shape(0) != count) throw std::invalid_argument("reach must have one value per point");
+        py::array_t<bool> out(count);
+        for (py::ssize_t i = 0; i < count; i++) out.mutable_at(i) = nearest(points.data(i, 0), reach.at(i)) >= 0;
+        return out;
+    }
+
+    // For every point: the way the surface there faces, how flat it is (0 is perfectly flat),
+    // and the distance to the furthest of the k points it was made from.
+    py::tuple normals(Points points, int k) const {
+        check_shape(points, points.shape(0));
+        if (k < 3 || size_t(k) > number.size()) throw std::invalid_argument("k must be at least 3, and not more than the points we have");
+        const py::ssize_t count = points.shape(0);
+        py::array_t<double> facing({count, py::ssize_t(3)}), bent(count), reach(count);
+        struct Near { double far; const double *q; };
+        std::vector<Near> near(k);    // the k nearest so far, nearest first
+        for (py::ssize_t i = 0; i < count; i++) {
+            for (Near &a : near) a = {INFINITY, nullptr};
+            double best = INFINITY;
+            search(points.data(i, 0), best, [&](double far, int, const double *q) {
+                int at = k - 1;
+                for (; at > 0 && near[at - 1].far > far; at--) near[at] = near[at - 1];
+                near[at] = {far, q};
+                best = near[k - 1].far;
+            });
+
+            // how the k points are spread around their middle
+            double middle[3] = {}, C[3][3] = {}, axes[3][3];
+            for (const Near &a : near)
+                for (int r = 0; r < 3; r++) middle[r] += a.q[r] / k;
+            for (const Near &a : near)
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++) C[r][c] += (a.q[r] - middle[r]) * (a.q[c] - middle[c]);
+
+            // the surface faces the way in which they are spread the least
+            main_axes(C, axes);
+            int thin = 0;
+            for (int r = 1; r < 3; r++)
+                if (C[r][r] < C[thin][thin]) thin = r;
+            for (int r = 0; r < 3; r++) facing.mutable_at(i, r) = axes[r][thin];
+            bent.mutable_at(i) = C[thin][thin] / std::max(C[0][0] + C[1][1] + C[2][2], 1e-12);
+            reach.mutable_at(i) = std::sqrt(best);
+        }
+        return py::make_tuple(facing, bent, reach);
     }
 
     py::array_t<int> nearest_all(Points points, double reach) const {
@@ -249,5 +334,7 @@ PYBIND11_MODULE(fast, m) {
     m.def("match", &match);
     py::class_<Grid>(m, "Grid")
         .def(py::init<Points, double>(), py::arg("points"), py::arg("size"))
-        .def("nearest", &Grid::nearest_all, py::arg("points"), py::arg("reach"));
+        .def("nearest", &Grid::nearest_all, py::arg("points"), py::arg("reach"))
+        .def("any_closer", &Grid::any_closer, py::arg("points"), py::arg("reach"))
+        .def("normals", &Grid::normals, py::arg("points"), py::arg("k"));
 }

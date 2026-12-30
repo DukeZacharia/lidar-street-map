@@ -1,15 +1,10 @@
 """Match two point clouds: how did the car move between them?"""
+from functools import cached_property
+
 import numpy as np
 from scipy.spatial import cKDTree
 
-from cloud import normals
-
-try:
-    import fast    # the same matching in C++, see build.sh
-except ImportError:
-    fast = None
-
-BOX = 1.0    # metres, size of the boxes the C++ sorts the map into
+from cloud import fast, normals, sort
 
 
 def small_turn(v):
@@ -38,20 +33,23 @@ def step(p, q, n):
 
 
 class Target:
-    """The cloud we match against. The tree and the normals can be given if they are known already."""
-    def __init__(self, points, tree=None, facing=None, bent=None):
-        self.points, self.tree = points, tree or cKDTree(points)
+    """The cloud we match against. What is known already can be given: the sorted points and the normals."""
+    def __init__(self, points, near=None, facing=None, bent=None):
+        self.points, self.near = points, near or sort(points)
         if facing is None:
-            facing, bent, _ = normals(points, self.tree)
+            facing, bent, _ = normals(points, self.near)
         self.normals = facing
         self.flat = bent < 0.02    # corners and bushes have no clear direction
+
+    @cached_property
+    def tree(self):
+        return cKDTree(self.points)
 
 
 def match(points, target, guess=np.eye(4), reach=2.0, rounds=40):
     """The 4 x 4 move that puts `points` onto the target. guess: where to start."""
     if fast:
-        grid = fast.Grid(target.points, BOX)
-        return fast.match(points, grid, target.points, target.normals, target.flat, guess, reach, rounds)
+        return fast.match(points, target.near, target.points, target.normals, target.flat, guess, reach, rounds)
     T = guess.copy()
     for _ in range(rounds):
         p = points @ T[:3, :3].T + T[:3, 3]

@@ -3,6 +3,12 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+try:
+    import fast    # the slow parts in C++, see build.sh. Without it everything works the same, only slower
+except ImportError:
+    fast = None
+
+BOX = 1.0                   # metres, size of the boxes the C++ sorts the points into
 TILT = np.radians(0.205)    # the KITTI laser points this much too low, other projects correct it by the same amount
 
 
@@ -18,12 +24,25 @@ def thin(points, size):
     return np.stack([np.bincount(which, points[:, k]) for k in range(3)], 1) / count[:, None]
 
 
-def normals(points, tree=None, k=12, which=slice(None)):
+def sort(points):
+    """Get the points ready for finding the nearest ones."""
+    return fast.Grid(points, BOX) if fast else cKDTree(points)
+
+
+def any_closer(points, near, reach):
+    """For every point: is there one in `near` (from sort) that is closer than its own reach?"""
+    return near.any_closer(points, reach) if fast else near.query(points, distance_upper_bound=reach.max())[0] < reach
+
+
+def normals(points, near=None, k=12, which=slice(None)):
     """The direction each small piece of surface faces, how flat it is (0 is perfectly flat), and how far its k points reach.
 
     which: only work these points out.
     """
-    far, i = (tree or cKDTree(points)).query(points[which], k)
+    near = near or sort(points)
+    if fast:
+        return near.normals(points[which], k)
+    far, i = near.query(points[which], k)
     near = points[i]
     near = near - near.mean(1, keepdims=True)
     size, axes = np.linalg.eigh(np.einsum("nki,nkj->nij", near, near))

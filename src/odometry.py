@@ -8,10 +8,9 @@ import time
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
-from cloud import cubes, lift, normals, thin, unbend
+from cloud import any_closer, cubes, lift, normals, sort, thin, unbend
 from icp import Target, match
 from load import read_scan, scans, true_path
 
@@ -69,18 +68,19 @@ class Map:
         away = np.linalg.norm(self.points - place, axis=1)
         here = np.flatnonzero(away < KEEP)
         points = self.points[here]
-        tree = cKDTree(points)
+        near = sort(points)
         # a normal changes only if a new point is closer than the furthest one it was made from
-        old = np.isinf(self.reach[here])
+        reach = self.reach[here]
+        old = np.isinf(reach)
         if len(self.new):
-            old |= cKDTree(self.new).query(points, distance_upper_bound=WIDE)[0] < self.reach[here]
+            old |= any_closer(points, sort(self.new), np.where(old, 0, reach))
         i = here[old]
-        self.normals[i], self.bent[i], self.reach[i] = normals(points, tree, which=old)
+        self.normals[i], self.bent[i], self.reach[i] = normals(points, near, which=old)
         # at the edge, some neighbours were left out: look again next time
         self.reach[i[(away[i] + self.reach[i] > KEEP) | (self.reach[i] > WIDE)]] = np.inf
         # new points there can also change normals we did not look at now, so keep them for later
         self.new = self.new[np.linalg.norm(self.new - place, axis=1) > KEEP - WIDE]
-        return Target(points, tree, self.normals[here], self.bent[here])
+        return Target(points, near, self.normals[here], self.bent[here])
 
 
 def first_move(first, second):
