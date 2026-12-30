@@ -1,6 +1,6 @@
 # lidar-street-map
 
-Works out how a car moved from its laser scans alone, and builds a 3D map of the streets on the way. The matching (ICP) is written from scratch in NumPy.
+Works out how a car moved from its laser scans alone, and builds a 3D map of the streets on the way. When it comes back to a place it knows, it corrects the whole path. The matching (ICP) and the loop closure are written from scratch in NumPy and SciPy.
 
 ![The map grows while the car drives](media/map.gif)
 
@@ -22,12 +22,32 @@ Drift is how far off the car is after every 100 m. GPS is only used for this sco
 | | | | scan to map | 1.50 % | 1.73 % | 0.15° | 2.0 m |
 | 2011_09_30_0027 | test | 694 m | scan to scan | 0.86 % | 1.68 % | 1.04° | 7.7 m |
 | | | | scan to map | **0.48 %** | 1.16 % | 0.26° | 1.0 m |
+| 2011_09_30_0020 | test | 1234 m | scan to scan | 0.55 % | 2.15 % | 0.51° | 12.6 m |
+| | | | scan to map | **0.50 %** | 1.69 % | 0.14° | 3.0 m |
 
-Each test drive was run once, after the settings were fixed.
+Each test drive was run once, after the settings were fixed. The last one was run with a later version, which works out the speed at the start first (see below).
 
 - The map always gave the better turn. It did not always give the better distance: on the 114 m drive it was worse, and I don't know why yet.
 - That drive is too short to say much, because the drift is measured over 100 m. I added the 694 m drive for that reason.
-- The 1.0 m at the end of the long drive is partly luck with the route. The car comes back to its start and matches against its own old map there. The drift per 100 m is the fairer number.
+- The 1.0 m at the end of the 694 m drive is partly luck with the route. The car comes back to its start and matches against its own old map there. The drift per 100 m is the fairer number.
+
+### With loop closure
+
+![Before and after loop closure](media/loop.png)
+
+*The 694 m drive with plain scan matching. Red is our path, white is the GPS.*
+
+| Drive | Used for | Path from | Loops | Off at the end | On average |
+|---|---|---|---:|---:|---:|
+| 2011_09_30_0027 | building this | scan to scan | 5 | 7.7 to **0.2 m** | 3.7 to 1.1 m |
+| | | scan to map | 5 | 1.0 to 0.1 m | 0.6 to 0.5 m |
+| 2011_09_30_0020 | test | scan to scan | 153 | 12.6 to **5.0 m** | 5.2 to 2.6 m |
+| | | scan to map | 153 | 3.0 to 3.0 m | 2.0 to 2.0 m |
+
+- It repairs the shape of the whole path. The drift per 100 m stays about the same, because that only looks at short stretches.
+- With the map it adds little here. While the drift is small, the map finds the old street by itself.
+
+**The GPS is off at the start of drive 0020.** In the first 12 scans its positions move 13.1 m, but its own speed says 14.3 m and the laser 14.4 m. All paths are lined up at the first scan, so this error stays in every number above. I noticed it after the test. Scored from scan 30 on, the same paths are 9.8 m off at the end with plain matching, 1.9 m with loop closure and 0.8 m with the map.
 
 ## How it works
 
@@ -35,6 +55,10 @@ Each test drive was run once, after the settings were fixed.
 2. **Guess.** Assume the car keeps moving as it did before.
 3. **Match (ICP).** For every point, take the nearest point of the map. Then find the small move that brings all points onto the surfaces there. Repeat until nothing moves.
 4. **Add the scan to the map**, one point in every 40 cm cube.
+5. **Loop closure**, after the drive:
+   - *Recognise:* a small round picture of every place, with the highest point in each direction. Similar pictures may be the same place. This does not use the position, which may be wrong by then.
+   - *Check:* match the scan to the old place. At least 85 % of the points must fit. While building this, right places had 90 % or more and the best wrong one 73 %.
+   - *Spread:* share the correction over the whole path, so that every step and every loop fits as well as possible (a pose graph).
 
 The core of step 3 measures the distance to the surface and not to the point, because the laser never hits the same spot twice:
 
@@ -52,19 +76,21 @@ x = np.linalg.lstsq(A, b, rcond=None)[0]
 | Scans were slightly bent | The car moves while the laser spins | Move every point to where it was at half time, using the speed from the scan before | A small gain: 1.22 to 1.15 % |
 | The car slowly sank, 3.1 m too low at the end | The laser points about 0.2° too low. That is 18 cm at 50 m, and it adds up | Turn every beam up by 0.205°, the value used in KISS-ICP, which credits IMLS-SLAM | Height error 0.5 m, drift 1.15 to 0.88 % |
 | Positions after scan 177 would be compared with the wrong GPS point | 4 scans are missing in drive 0009, while the GPS goes on | Pair scans and GPS by their number, and move the first guess further ahead after a gap | The score is right |
+| The path was 0.5 m too long after only 15 scans of drive 0011 | The recording starts at 41 km/h, but the code assumed the car stood still, so the first scan stayed bent | Work out the speed from the first two scans, then begin | 0.1 m. The drift hardly changed, 1.50 to 1.48 % |
+| Plain matching ended 7.7 m off after 694 m | Small errors add up, and nothing corrects them | Loop closure | 0.2 m |
 | The first test said very little | The car stood still for a third of it and drove only 114 m | Added a test drive of 694 m, and kept the first result in the table | A test that means something |
 
 To be sure the two corrections were real, I also applied them the wrong way round. Both times the drift got worse.
 
-**Not solved yet:** on the 114 m drive the map ends about 1.5 m off in the driving direction. The practice drive doesn't show this. Other map and scan sizes hardly change anything there (0.87 to 0.89 %), so the cause must be something else.
+**Not solved yet:** the drift on the 114 m drive. The start explains only part of the extra distance. On this drive the GPS positions and its own speed differ by 0.6 m, so a part may be the GPS, but I can't prove it.
 
 ## Limits
 
-- Three drives, all from the same car and the same sensors.
-- No real loop closure. Coming back to a known place only helps while the drift is still small.
+- Four drives, all from the same car and the same sensors.
+- Loop closure runs after the drive, not during it. It was tested on one new drive.
 - Moving cars stay in the map as smears.
 - The GPS is not perfect. In drive 0009 it reports an accuracy of 0.2 to 0.5 m.
-- About 0.65 s per scan with the map on a laptop (M1 Pro). The laser needs 0.1 s to be live.
+- About 0.65 to 0.85 s per scan with the map on a laptop (M1 Pro). The laser needs 0.1 s to be live.
 
 ## Run it
 
@@ -76,6 +102,7 @@ mkdir -p out
 D=data/2011_09_30/2011_09_30_drive_0027_sync
 C=data/2011_09_30
 python src/odometry.py $D $C map         # or scan
+python src/loops.py $D $C results/2011_09_30_drive_0027_map.txt      # loop closure, about 10 minutes
 python src/draw_map.py $D $C results/2011_09_30_drive_0027_map.txt out/map.png
 python src/make_video.py $D $C results/2011_09_30_drive_0027_map.txt out/map.mp4
 ```
