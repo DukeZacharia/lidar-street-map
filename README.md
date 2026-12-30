@@ -1,6 +1,6 @@
 # lidar-street-map
 
-Works out how a car moved from its laser scans alone, and builds a 3D map of the streets on the way. When it comes back to a place it knows, it corrects the whole path. The matching (ICP) and the loop closure are written from scratch in NumPy and SciPy.
+Works out how a car moved from its laser scans alone, and builds a 3D map of the streets on the way. When it comes back to a place it knows, it corrects the whole path. The matching (ICP) and the loop closure are written from scratch, in Python and C++.
 
 ![The map grows while the car drives](media/map.gif)
 
@@ -90,7 +90,6 @@ To be sure the two corrections were real, I also applied them the wrong way roun
 - Loop closure runs after the drive, not during it. It was tested on one new drive.
 - Moving cars stay in the map as smears.
 - The GPS is not perfect. In drive 0009 it reports an accuracy of 0.2 to 0.5 m.
-- About 0.65 to 0.85 s per scan with the map on a laptop (M1 Pro). The laser needs 0.1 s to be live.
 
 ## Run it
 
@@ -98,6 +97,7 @@ Python 3.12. The video also needs ffmpeg. Get the drives from the [KITTI raw dat
 
 ```
 pip install -r requirements.txt
+./build.sh          # the C++ part, needs a C++ compiler. Without it, Python does the same work
 mkdir -p out
 D=data/2011_09_30/2011_09_30_drive_0027_sync
 C=data/2011_09_30
@@ -113,4 +113,4 @@ The scans are from the KITTI dataset: A. Geiger, P. Lenz, C. Stiller, R. Urtasun
 
 The pictures and videos in `media/` and the paths in `results/` are made from that data, so they have the same licence: [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), not for commercial use.
 
-The laser correction is from [KISS-ICP](https://github.com/PRBonn/kiss-icp). Built with NumPy, SciPy and OpenCV.
+The laser correction is from [KISS-ICP](https://github.com/PRBonn/kiss-icp). Built with NumPy, SciPy, OpenCV and pybind11.
