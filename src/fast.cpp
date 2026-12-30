@@ -1,6 +1,9 @@
 // The slow parts of the matching in C++. Python uses it as the module `fast`.
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
+#include <vector>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
@@ -33,17 +36,17 @@ void solve(double H[6][6], double g[6]) {
 }
 
 
-// One step of ICP: the turn (3 numbers) and shift (3 numbers) that bring the points p onto the surfaces at q.
-py::array_t<double> step(Points p_all, Points q_all, Points n_all) {
-    for (auto *a : {&p_all, &q_all, &n_all})
-        if (a->ndim() != 2 || a->shape(1) != 3 || a->shape(0) != p_all.shape(0))
-            throw std::invalid_argument("p, q and n must all be N x 3");
+void check_shape(const Points &a, py::ssize_t count) {
+    if (a.ndim() != 2 || a.shape(1) != 3 || a.shape(0) != count) throw std::invalid_argument("expected N x 3, the same N everywhere");
+}
 
-    double H[6][6] = {}, g[6] = {};    // start at 0
-    const py::ssize_t count = p_all.shape(0);
-    for (py::ssize_t i = 0; i < count; i++) {
-        const double *p = p_all.data(i, 0), *q = q_all.data(i, 0), *n = n_all.data(i, 0);
 
+// Collects what all points say about the move, then works it out.
+struct Sum {
+    double H[6][6] = {}, g[6] = {};
+    long count = 0;
+
+    void add(const double *p, const double *q, const double *n) {
         // how far the point is from its surface
         double b = (q[0] - p[0]) * n[0]
                  + (q[1] - p[1]) * n[1]
@@ -59,13 +62,192 @@ py::array_t<double> step(Points p_all, Points q_all, Points n_all) {
             g[r] += a[r] * b;
             for (int c = 0; c < 6; c++) H[r][c] += a[r] * a[c];
         }
+        count++;
     }
-    for (int r = 0; r < 6; r++) H[r][r] += 1e-9 * count;    // in a tunnel nothing holds the shift along it, this keeps it at 0
-    solve(H, g);
-    return py::array_t<double>(6, g);
+
+    // The turn (3 numbers) and shift (3 numbers), written into g.
+    void finish() {
+        for (int r = 0; r < 6; r++) H[r][r] += 1e-9 * count;    // in a tunnel nothing holds the shift along it, this keeps it at 0
+        solve(H, g);
+    }
+};
+
+
+// One step of ICP: the small move that brings the points p onto the surfaces at q.
+py::array_t<double> step(Points p, Points q, Points n) {
+    const py::ssize_t count = p.shape(0);
+    check_shape(p, count), check_shape(q, count), check_shape(n, count);
+    Sum sum;
+    for (py::ssize_t i = 0; i < count; i++) sum.add(p.data(i, 0), q.data(i, 0), n.data(i, 0));
+    sum.finish();
+    return py::array_t<double>(6, sum.g);
+}
+
+
+// The map points, sorted into boxes. To find the nearest one we only look in the boxes close by.
+class Grid {
+    struct Box { int64_t key; int first, count; };    // its points are first ... first + count - 1
+
+    double size;
+    std::vector<double> xyz;     // the points, box by box
+    std::vector<int> number;     // which point of the map each one is
+    std::vector<Box> table;      // hash table: the key of a box tells where to look for it
+    size_t mask;
+
+    static int64_t key(int64_t x, int64_t y, int64_t z) {
+        const int64_t far = 1 << 20;
+        return (x + far) << 42 | (y + far) << 21 | (z + far);
+    }
+    size_t place(int64_t k) const { return (uint64_t(k) * 0x9E3779B97F4A7C15ull >> 32) & mask; }
+
+    // The box with this key, or an empty place in the table.
+    size_t look(int64_t k) const {
+        size_t i = place(k);
+        while (table[i].count && table[i].key != k) i = (i + 1) & mask;
+        return i;
+    }
+
+public:
+    Grid(Points points, double size) : size(size) {
+        const py::ssize_t count = points.shape(0);
+        check_shape(points, count);
+        if (!(size > 0)) throw std::invalid_argument("size must be more than 0");
+        size_t room = 16;
+        while (room < size_t(count) * 2) room *= 2;
+        table.assign(room, {0, 0, 0});
+        mask = room - 1;
+
+        // count the points of every box, give each box its part of the list, then fill it
+        std::vector<size_t> box(count);
+        for (py::ssize_t i = 0; i < count; i++) {
+            const double *p = points.data(i, 0);
+            int64_t k = key(std::floor(p[0] / size), std::floor(p[1] / size), std::floor(p[2] / size));
+            box[i] = look(k);
+            table[box[i]].key = k;
+            table[box[i]].count++;
+        }
+        int next = 0;
+        for (Box &b : table) { b.first = next; next += b.count; }
+        std::vector<int> filled(room, 0);
+        xyz.resize(count * 3);
+        number.resize(count);
+        for (py::ssize_t i = 0; i < count; i++) {
+            int at = table[box[i]].first + filled[box[i]]++;
+            std::copy_n(points.data(i, 0), 3, &xyz[at * 3]);
+            number[at] = int(i);
+        }
+    }
+
+    size_t points() const { return number.size(); }
+
+    // The number of the nearest point closer than reach, or -1.
+    int nearest(const double *p, double reach) const {
+        int64_t c[3];
+        double in[3];    // where p is inside its own box
+        for (int k = 0; k < 3; k++) {
+            double f = std::floor(p[k] / size);
+            c[k] = int64_t(f);
+            in[k] = p[k] - f * size;
+        }
+        double best = reach * reach;    // squared, so we need no square root
+        int found = -1;
+        // our own box first, then the ones around it, then the next ring ...
+        for (int ring = 0; ring == 0 || (ring - 1) * size < std::sqrt(best); ring++) {
+            for (int x = -ring; x <= ring; x++)
+                for (int y = -ring; y <= ring; y++) {
+                    bool side = std::abs(x) == ring || std::abs(y) == ring;
+                    for (int z = -ring; z <= ring; z += side || ring == 0 ? 1 : 2 * ring) {
+                        // skip the box if even its nearest corner or side is too far away
+                        double gap = 0;
+                        const int d[3] = {x, y, z};
+                        for (int k = 0; k < 3; k++) {
+                            double away = d[k] > 0 ? d[k] * size - in[k] : d[k] < 0 ? in[k] - (d[k] + 1) * size : 0;
+                            gap += away * away;
+                        }
+                        if (gap >= best) continue;
+                        const Box &b = table[look(key(c[0] + x, c[1] + y, c[2] + z))];
+                        for (int i = b.first; i < b.first + b.count; i++) {
+                            const double *q = &xyz[size_t(i) * 3];
+                            double dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2];
+                            double far = dx * dx + dy * dy + dz * dz;
+                            if (far < best) { best = far; found = number[i]; }
+                        }
+                    }
+                }
+        }
+        return found;
+    }
+
+    py::array_t<int> nearest_all(Points points, double reach) const {
+        check_shape(points, points.shape(0));
+        py::array_t<int> out(points.shape(0));
+        for (py::ssize_t i = 0; i < points.shape(0); i++) out.mutable_at(i) = nearest(points.data(i, 0), reach);
+        return out;
+    }
+};
+
+
+// Rotation matrix for a turn around the axis v, by |v| radians.
+void small_turn(const double *v, double R[3][3]) {
+    double angle = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    double s = angle < 1e-12 ? 1 : std::sin(angle) / angle;
+    double c = angle < 1e-12 ? 0.5 : (1 - std::cos(angle)) / (angle * angle);
+    double K[3][3] = {{0, -v[2], v[1]}, {v[2], 0, -v[0]}, {-v[1], v[0], 0}};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            double KK = K[i][0] * K[0][j] + K[i][1] * K[1][j] + K[i][2] * K[2][j];
+            R[i][j] = (i == j) + s * K[i][j] + c * KK;
+        }
+}
+
+
+// The whole matching, the same as match() in icp.py.
+py::array_t<double> match(Points points, const Grid &grid, Points target, Points normals,
+                          py::array_t<bool, py::array::c_style | py::array::forcecast> flat, Points guess, double reach, int rounds) {
+    const py::ssize_t count = points.shape(0), size = grid.points();
+    check_shape(points, count), check_shape(target, size), check_shape(normals, size);
+    if (flat.ndim() != 1 || flat.shape(0) != size) throw std::invalid_argument("flat must have one value per target point");
+    if (guess.ndim() != 2 || guess.shape(0) != 4 || guess.shape(1) != 4) throw std::invalid_argument("guess must be 4 x 4");
+
+    double T[3][4];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++) T[i][j] = guess.at(i, j);
+
+    for (int round = 0; round < rounds; round++) {
+        Sum sum;
+        for (py::ssize_t i = 0; i < count; i++) {
+            const double *a = points.data(i, 0);
+            double p[3];
+            for (int k = 0; k < 3; k++) p[k] = T[k][0] * a[0] + T[k][1] * a[1] + T[k][2] * a[2] + T[k][3];
+            int j = grid.nearest(p, reach);
+            if (j >= 0 && flat.at(j)) sum.add(p, target.data(j, 0), normals.data(j, 0));
+        }
+        if (sum.count == 0) break;
+        sum.finish();
+
+        double R[3][3], next[3][4], change = 0;
+        small_turn(sum.g, R);
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) next[i][j] = R[i][0] * T[0][j] + R[i][1] * T[1][j] + R[i][2] * T[2][j];
+            next[i][3] += sum.g[3 + i];
+            change += sum.g[3 + i] * sum.g[3 + i];
+            for (int j = 0; j < 3; j++) change += (R[i][j] - (i == j)) * (R[i][j] - (i == j));
+        }
+        std::copy_n(&next[0][0], 12, &T[0][0]);
+        reach = std::max(0.5, reach * 0.8);    // start generous, then get strict
+        if (std::sqrt(change) < 1e-5) break;
+    }
+    py::array_t<double> out({4, 4});
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) out.mutable_at(i, j) = i < 3 ? T[i][j] : (j == 3);
+    return out;
 }
 
 
 PYBIND11_MODULE(fast, m) {
     m.def("step", &step, py::arg("p"), py::arg("q"), py::arg("n"));
+    m.def("match", &match);
+    py::class_<Grid>(m, "Grid")
+        .def(py::init<Points, double>(), py::arg("points"), py::arg("size"))
+        .def("nearest", &Grid::nearest_all, py::arg("points"), py::arg("reach"));
 }

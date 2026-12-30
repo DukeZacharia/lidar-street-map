@@ -4,6 +4,13 @@ from scipy.spatial import cKDTree
 
 from cloud import normals
 
+try:
+    import fast    # the same matching in C++, see build.sh
+except ImportError:
+    fast = None
+
+BOX = 1.0    # metres, size of the boxes the C++ sorts the map into
+
 
 def small_turn(v):
     """Rotation matrix for a turn around the axis v, by |v| radians."""
@@ -42,6 +49,9 @@ class Target:
 
 def match(points, target, guess=np.eye(4), reach=2.0, rounds=40):
     """The 4 x 4 move that puts `points` onto the target. guess: where to start."""
+    if fast:
+        grid = fast.Grid(target.points, BOX)
+        return fast.match(points, grid, target.points, target.normals, target.flat, guess, reach, rounds)
     T = guess.copy()
     for _ in range(rounds):
         p = points @ T[:3, :3].T + T[:3, 3]
