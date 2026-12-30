@@ -44,13 +44,19 @@ b = ((q - p) * n).sum(axis=1)         # how far each point is from its surface
 x = np.linalg.lstsq(A, b, rcond=None)[0]
 ```
 
-## What went wrong on the way
+## What went wrong, and how it was solved
 
-- **At first the map made things worse**, 1.22 % drift against 1.02 % without it. I tried one idea at a time.
-- **Bent scans.** The car moves while the laser spins. Correcting that helped only a little: 1.15 %.
-- **The laser points about 0.2 degrees too low.** That is 18 cm at 50 m, and it adds up. Correcting it brought the map to 0.88 % and the height error at the end from 3.1 m to 0.5 m. As a check I also corrected it the wrong way round, and everything got worse. The value is the one used in KISS-ICP, which credits IMLS-SLAM.
-- **Missing scans.** Drive 0009 has 4 scans missing in the middle, while the GPS goes on. Without care, everything after that is compared with the wrong position.
-- **Settings hardly mattered.** Other map and scan sizes gave 0.87 to 0.89 %, so I left them alone.
+| Problem | Cause | Solution | Result |
+|---|---|---|---|
+| The map made things worse: 1.22 % drift, against 1.02 % without it | Two errors in the scans, see the next two rows | Tested one idea at a time on the practice drive | 0.88 % with the map |
+| Scans were slightly bent | The car moves while the laser spins | Move every point to where it was at half time, using the speed from the scan before | A small gain: 1.22 to 1.15 % |
+| The car slowly sank, 3.1 m too low at the end | The laser points about 0.2° too low. That is 18 cm at 50 m, and it adds up | Turn every beam up by 0.205°, the value used in KISS-ICP, which credits IMLS-SLAM | Height error 0.5 m, drift 1.15 to 0.88 % |
+| Positions after scan 177 would be compared with the wrong GPS point | 4 scans are missing in drive 0009, while the GPS goes on | Pair scans and GPS by their number, and move the first guess further ahead after a gap | The score is right |
+| The first test said very little | The car stood still for a third of it and drove only 114 m | Added a test drive of 694 m, and kept the first result in the table | A test that means something |
+
+To be sure the two corrections were real, I also applied them the wrong way round. Both times the drift got worse.
+
+**Not solved yet:** on the 114 m drive the map ends about 1.5 m off in the driving direction. The practice drive doesn't show this. Other map and scan sizes hardly change anything there (0.87 to 0.89 %), so the cause must be something else.
 
 ## Limits
 
