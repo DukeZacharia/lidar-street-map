@@ -17,19 +17,34 @@ Drift is how far off the car is after every 100 m. GPS is only used for this sco
 | Drive | Used for | Length | Method | Drift per 100 m | Worst 100 m | Turn error per 100 m | Off at the end |
 |---|---|---:|---|---:|---:|---:|---:|
 | 2011_09_26_0009 | building this | 333 m | scan to scan | 0.84 % | 2.32 % | 0.77° | 4.2 m |
-| | | | scan to map | 0.88 % | 2.49 % | 0.35° | 3.0 m |
-| 2011_09_26_0011 | test | 114 m | scan to scan | 1.12 % | 1.35 % | 0.43° | 1.2 m |
-| | | | scan to map | 1.50 % | 1.73 % | 0.15° | 2.0 m |
+| | | | scan to map | 0.88 % | 2.50 % | 0.35° | 3.1 m |
+| 2011_09_26_0011 | test | 114 m | scan to scan | 1.09 % | 1.28 % | 0.43° | 1.2 m |
+| | | | scan to map | 1.48 % | 1.62 % | 0.18° | 1.8 m |
 | 2011_09_30_0027 | test | 694 m | scan to scan | 0.86 % | 1.68 % | 1.04° | 7.7 m |
-| | | | scan to map | **0.48 %** | 1.16 % | 0.26° | 1.0 m |
+| | | | scan to map | **0.49 %** | 1.21 % | 0.26° | 1.1 m |
 | 2011_09_30_0020 | test | 1234 m | scan to scan | 0.55 % | 2.15 % | 0.51° | 12.6 m |
 | | | | scan to map | **0.50 %** | 1.69 % | 0.14° | 3.0 m |
+| 2011_10_03_0042, motorway | test | 2587 m | scan to scan | 1.34 % | 5.88 % | 0.49° | 80.6 m |
+| | | | scan to map | **0.94 %** | 1.42 % | 0.12° | 20.4 m |
 
-Each test drive was run once, after the settings were fixed. The last one was run with a later version, which works out the speed at the start first (see below).
+The settings were fixed before each test drive was run. After the first two tests I corrected a mistake at the start of the drives (see below) and ran those two again. The first scores with the map were 1.50 % for drive 0011 and 0.48 % for drive 0027. The last two tests were run once.
 
 - The map always gave the better turn. It did not always give the better distance: on the 114 m drive it was worse, and I don't know why yet.
 - That drive is too short to say much, because the drift is measured over 100 m. I added the 694 m drive for that reason.
-- The 1.0 m at the end of the 694 m drive is partly luck with the route. The car comes back to its start and matches against its own old map there. The drift per 100 m is the fairer number.
+- The 1.1 m at the end of the 694 m drive is partly luck with the route. The car comes back to its start and matches against its own old map there. The drift per 100 m is the fairer number.
+
+### On a motorway
+
+![The motorway from above](media/motorway.png)
+
+*2.6 km at up to 95 km/h. Red is our path, white is the GPS.*
+
+I expected this one to be hard: high speed, and few walls and houses to match against.
+
+- It never lost its way, but the drift is about twice as high as in the city.
+- The map matters most here. Without it, single steps were up to 2.6 m wrong.
+- The length is only 0.17 % too long. Most of the error is sideways.
+- About half of the drift looks like a fixed angle of 0.5° between laser and GPS. An angle worked out on one half of the drive brings the other half from 0.95 to 0.47 %, and the other way round from 0.91 to 0.39 %. It needs the GPS, so it is not used in the table. I can't say yet if it comes from the sensors or from the matching.
 
 ### With loop closure
 
@@ -40,11 +55,12 @@ Each test drive was run once, after the settings were fixed. The last one was ru
 | Drive | Used for | Path from | Loops | Off at the end | On average |
 |---|---|---|---:|---:|---:|
 | 2011_09_30_0027 | building this | scan to scan | 5 | 7.7 to **0.2 m** | 3.7 to 1.1 m |
-| | | scan to map | 5 | 1.0 to 0.1 m | 0.6 to 0.5 m |
+| | | scan to map | 5 | 1.1 to 0.1 m | 0.7 to 0.6 m |
 | 2011_09_30_0020 | test | scan to scan | 153 | 12.6 to **5.0 m** | 5.2 to 2.6 m |
 | | | scan to map | 153 | 3.0 to 3.0 m | 2.0 to 2.0 m |
 
 - It repairs the shape of the whole path. The drift per 100 m stays about the same, because that only looks at short stretches.
+- On the motorway it found no loops, although the road crosses itself near the end. That is right, the car never drives along the same road twice.
 - With the map it adds little here. While the drift is small, the map finds the old street by itself.
 
 **The GPS is off at the start of drive 0020.** In the first 12 scans its positions move 13.1 m, but its own speed says 14.3 m and the laser 14.4 m. All paths are lined up at the first scan, so this error stays in every number above. I noticed it after the test. Scored from scan 30 on, the same paths are 9.8 m off at the end with plain matching, 1.9 m with loop closure and 0.8 m with the map.
@@ -86,8 +102,8 @@ To be sure the two corrections were real, I also applied them the wrong way roun
 
 ## Limits
 
-- Four drives, all from the same car and the same sensors.
-- Loop closure runs after the drive, not during it. It was tested on one new drive.
+- Five drives, all from the same car and the same sensors.
+- Loop closure runs after the drive, not during it. It was tested on two new drives, and only one of them has loops.
 - Moving cars stay in the map as smears.
 - The GPS is not perfect. In drive 0009 it reports an accuracy of 0.2 to 0.5 m.
 
@@ -102,7 +118,7 @@ mkdir -p out
 D=data/2011_09_30/2011_09_30_drive_0027_sync
 C=data/2011_09_30
 python src/odometry.py $D $C map         # or scan
-python src/loops.py $D $C results/2011_09_30_drive_0027_map.txt      # loop closure, about 10 minutes
+python src/loops.py $D $C results/2011_09_30_drive_0027_map.txt      # loop closure, about 2 minutes
 python src/draw_map.py $D $C results/2011_09_30_drive_0027_map.txt out/map.png
 python src/make_video.py $D $C results/2011_09_30_drive_0027_map.txt out/map.mp4
 ```
